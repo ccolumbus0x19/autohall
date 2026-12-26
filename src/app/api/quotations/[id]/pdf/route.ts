@@ -19,13 +19,16 @@ export async function GET(
   const { data: quote, error } = await supabase
     .from("quotations")
     .select(
-      "*, customer:customers(*), vehicle:vehicles(*), salesperson:profiles(id, full_name, email, phone), items:quotation_items(*)"
+      "*, customer:customers(*), vehicle:vehicles(*), salesperson:profiles!quotations_salesperson_id_fkey(id, full_name, email, phone), items:quotation_items(*)"
     )
     .eq("id", id)
     .eq("dealership_id", auth.context.dealership.id)
     .single();
 
   if (error || !quote) {
+    if (error) {
+      console.error("[quotation-pdf] Erreur Supabase:", error.code, error.message);
+    }
     return NextResponse.json({ error: "Devis introuvable" }, { status: 404 });
   }
 

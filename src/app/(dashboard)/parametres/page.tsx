@@ -15,7 +15,7 @@ export default async function SettingsPage() {
   const [membersRes, targetsRes, auditRes] = await Promise.all([
     supabase
       .from("dealership_members")
-      .select("*, profile:profiles(id, full_name, email, phone)")
+      .select("*, profile:profiles!dealership_members_user_id_fkey(id, full_name, email, phone)")
       .eq("dealership_id", dealershipId)
       .order("joined_at", { ascending: true }),
     supabase

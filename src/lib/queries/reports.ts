@@ -42,7 +42,7 @@ export async function getReportsAnalytics(dealershipId: string): Promise<Reports
     supabase.from("sales_targets").select("*").eq("dealership_id", dealershipId),
     supabase
       .from("dealership_members")
-      .select("user_id, profiles(id, full_name)")
+      .select("user_id, profiles!dealership_members_user_id_fkey(id, full_name)")
       .eq("dealership_id", dealershipId)
       .eq("is_active", true),
   ]);

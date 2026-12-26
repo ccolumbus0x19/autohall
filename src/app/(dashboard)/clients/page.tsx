@@ -19,7 +19,7 @@ export default async function ClientsPage() {
       .order("created_at", { ascending: false }),
     supabase
       .from("dealership_members")
-      .select("profiles(id, full_name)")
+      .select("profiles!dealership_members_user_id_fkey(id, full_name)")
       .eq("dealership_id", auth.context.dealership.id)
       .eq("is_active", true),
   ]);
