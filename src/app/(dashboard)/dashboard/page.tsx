@@ -82,7 +82,7 @@ export default async function DashboardPage() {
       .limit(20),
     supabase
       .from("sales_targets")
-      .select("*")
+      .select("id, user_id, period_month, target_units, target_revenue")
       .eq("dealership_id", dealershipId),
     supabase
       .from("lead_activities")

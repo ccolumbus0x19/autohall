@@ -30,7 +30,7 @@ export default async function DashboardLayout({
         .lt("due_at", new Date().toISOString()),
       supabase
         .from("notifications")
-        .select("*")
+        .select("id, type, title, body, href, is_read, created_at")
         .eq("user_id", auth.context.userId)
         .order("created_at", { ascending: false })
         .limit(10),

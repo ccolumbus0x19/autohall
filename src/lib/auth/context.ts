@@ -1,14 +1,15 @@
+import { cache } from "react";
 import { createClient } from "@/lib/supabase/server";
 import { isSupabaseConfigured } from "@/lib/supabase/env";
 import type { Dealership, Profile, UserContext, UserRole } from "@/types/database";
 
-export async function getOptionalUserContext(): Promise<{
+export const getOptionalUserContext = cache(async (): Promise<{
   configured: boolean;
   authenticated: boolean;
   context: UserContext | null;
   membershipMissing: boolean;
   userEmail?: string;
-}> {
+}> => {
   if (!isSupabaseConfigured()) {
     return {
       configured: false,
@@ -32,20 +33,28 @@ export async function getOptionalUserContext(): Promise<{
     };
   }
 
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("*")
-    .eq("id", user.id)
-    .maybeSingle();
+  const [profileRes, membershipRes] = await Promise.all([
+    supabase
+      .from("profiles")
+      .select("id, email, full_name, phone, avatar_url, job_title, is_active, created_at, updated_at")
+      .eq("id", user.id)
+      .maybeSingle(),
+    supabase
+      .from("dealership_members")
+      .select("id, role, dealership_id, dealerships(*)")
+      .eq("user_id", user.id)
+      .eq("is_active", true)
+      .order("joined_at", { ascending: true })
+      .limit(1)
+      .maybeSingle(),
+  ]);
 
-  const { data: membership } = await supabase
-    .from("dealership_members")
-    .select("id, role, dealership_id, dealerships(*)")
-    .eq("user_id", user.id)
-    .eq("is_active", true)
-    .order("joined_at", { ascending: true })
-    .limit(1)
-    .maybeSingle();
+  if (membershipRes.error) {
+    console.error("[auth-context] Erreur dealership_members:", membershipRes.error.code, membershipRes.error.message);
+  }
+
+  const profile = profileRes.data;
+  const membership = membershipRes.data;
 
   if (!membership || !membership.dealerships) {
     return {
@@ -87,7 +96,7 @@ export async function getOptionalUserContext(): Promise<{
       memberId: membership.id,
     },
   };
-}
+});
 
 export async function requireUserContext(): Promise<UserContext> {
   const result = await getOptionalUserContext();

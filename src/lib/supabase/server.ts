@@ -1,8 +1,9 @@
+import { cache } from "react";
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import { getSupabaseEnv, isSupabaseConfigured } from "./env";
 
-export async function createClient() {
+export const createClient = cache(async () => {
   if (!isSupabaseConfigured()) {
     throw new Error(
       "Supabase n'est pas configuré. Renseignez NEXT_PUBLIC_SUPABASE_URL et NEXT_PUBLIC_SUPABASE_ANON_KEY dans .env.local."
@@ -27,4 +28,4 @@ export async function createClient() {
       },
     },
   });
-}
+});
