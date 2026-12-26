@@ -32,21 +32,21 @@ INSERT INTO public.vehicles (
     '11111111-1111-1111-1111-111111111111',
     'Modèle Exemple A', 'Berline Compacte', 'Confort (à configurer)', 2026,
     'essence', 'manuelle', '1.2L Turbo', 110, 'Gris Métallisé', 'Tissu Anthracite',
-    0, 'EX-001', true,
+    0, 'available', 'EX-001', true,
     '{"note": "Renseigner les caractéristiques et le tarif officiel dans le catalogue."}'::jsonb
   ),
   (
     '11111111-1111-1111-1111-111111111111',
     'Modèle Exemple B', 'SUV Urbain', 'Premium (à configurer)', 2026,
     'hybride', 'automatique', '1.6L Hybride', 145, 'Bleu Nuit', 'Cuir Noir',
-    0, 'EX-002', true,
+    0, 'available', 'EX-002', true,
     '{"note": "Renseigner les caractéristiques et le tarif officiel dans le catalogue."}'::jsonb
   ),
   (
     '11111111-1111-1111-1111-111111111111',
     'Modèle Exemple C', 'Utilitaire Léger', 'Pro Fourgon (à configurer)', 2026,
     'diesel', 'manuelle', '1.5L Diesel', 100, 'Blanc Glacier', 'Tissu Renforcé',
-    0, 'EX-003', true,
+    0, 'available', 'EX-003', true,
     '{"note": "Renseigner les caractéristiques et le tarif officiel dans le catalogue."}'::jsonb
   )
 ON CONFLICT DO NOTHING;
