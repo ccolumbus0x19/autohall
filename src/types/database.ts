@@ -159,6 +159,26 @@ export interface Customer {
   assignee?: Pick<Profile, "id" | "full_name" | "email"> | null;
 }
 
+export interface VehicleImage {
+  id: string;
+  dealership_id: string;
+  vehicle_id: string;
+  storage_path: string;
+  original_filename: string;
+  optimized_size: number;
+  original_size: number;
+  mime_type: "image/webp";
+  width: number | null;
+  height: number | null;
+  is_primary: boolean;
+  display_order: number;
+  uploaded_by: string | null;
+  created_at: string;
+  updated_at: string;
+  /** URL signée éphémère générée à la lecture (jamais persistée en base) */
+  signed_url?: string | null;
+}
+
 export interface Vehicle {
   id: string;
   dealership_id: string;
@@ -182,6 +202,7 @@ export interface Vehicle {
   created_at: string;
   updated_at: string;
   created_by: string | null;
+  images?: VehicleImage[];
 }
 
 export interface CustomerVehicleInterest {

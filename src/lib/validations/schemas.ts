@@ -290,3 +290,50 @@ export const dealershipSettingsSchema = z.object({
   rc_number: z.string().trim().max(60).optional().nullable(),
   default_vat_rate: z.coerce.number().min(0).max(50).default(20),
 });
+
+export const VEHICLE_IMAGE_MAX_OPTIMIZED_BYTES = 1024 * 1024; // 1 Mo max
+export const VEHICLE_IMAGE_MAX_ORIGINAL_BYTES = 25 * 1024 * 1024; // 25 Mo max
+export const VEHICLE_IMAGE_MAX_COUNT = 15;
+
+export const vehicleImageRegisterSchema = z.object({
+  vehicle_id: z.string().uuid("Identifiant véhicule invalide"),
+  storage_path: z
+    .string()
+    .trim()
+    .regex(
+      /^vehicles\/[0-9a-fA-F-]{36}\/[0-9a-fA-F-]{36}\/[a-zA-Z0-9._-]+\.webp$/,
+      "Chemin Storage WebP invalide"
+    ),
+  original_filename: z.string().trim().min(1, "Nom de fichier requis").max(255),
+  optimized_size: z
+    .number()
+    .int()
+    .positive("Taille optimisée invalide")
+    .max(
+      VEHICLE_IMAGE_MAX_OPTIMIZED_BYTES,
+      "L'image optimisée dépasse la taille maximale autorisée de 1 Mo."
+    ),
+  original_size: z
+    .number()
+    .int()
+    .positive("Taille originale invalide")
+    .max(
+      VEHICLE_IMAGE_MAX_ORIGINAL_BYTES,
+      "L'image originale dépasse la limite maximale autorisée de 25 Mo."
+    ),
+  mime_type: z.literal("image/webp", {
+    errorMap: () => ({ message: "Seul le format image/webp est autorisé." }),
+  }),
+  width: z.number().int().positive().max(8000).optional().nullable(),
+  height: z.number().int().positive().max(8000).optional().nullable(),
+  is_primary: z.boolean().optional().default(false),
+  display_order: z.number().int().min(0).max(100).optional(),
+});
+
+export const vehicleImageReorderSchema = z.object({
+  vehicle_id: z.string().uuid("Identifiant véhicule invalide"),
+  image_ids: z
+    .array(z.string().uuid("Identifiant d'image invalide"))
+    .min(1, "Liste d'images requise")
+    .max(VEHICLE_IMAGE_MAX_COUNT),
+});

@@ -1,12 +1,14 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Archive,
+  Camera,
   CarFront,
   Fuel,
   Gauge,
+  Images,
   Info,
   Pencil,
   Plus,
@@ -48,11 +50,20 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  VehicleImageManager,
+  type VehicleImageManagerHandle,
+} from "@/components/vehicules/vehicle-image-manager";
+import {
+  VehicleImageLightbox,
+  type LightboxImageItem,
+} from "@/components/vehicules/vehicle-image-lightbox";
 import type {
   FuelType,
   TransmissionType,
   Vehicle,
   VehicleAvailability,
+  VehicleImage,
 } from "@/types/database";
 
 const emptyForm = {
@@ -72,14 +83,26 @@ const emptyForm = {
   stock_reference: "",
 };
 
+function getPrimaryVehicleImageSrc(vehicle: Vehicle): string | null {
+  const images = vehicle.images ?? [];
+  if (images.length > 0) {
+    const primary = images.find((img) => img.is_primary) ?? images[0];
+    return primary.signed_url || `/api/vehicle-images/${primary.id}`;
+  }
+  return vehicle.image_url || null;
+}
+
 export function VehicleCatalog({
+  dealershipId,
   initialVehicles,
   canManage,
 }: {
+  dealershipId: string;
   initialVehicles: Vehicle[];
   canManage: boolean;
 }) {
   const router = useRouter();
+  const [vehicles, setVehicles] = useState<Vehicle[]>(initialVehicles);
   const [search, setSearch] = useState("");
   const [availabilityFilter, setAvailabilityFilter] = useState("all");
   const [fuelFilter, setFuelFilter] = useState("all");
@@ -87,10 +110,24 @@ export function VehicleCatalog({
   const [editing, setEditing] = useState<Vehicle | null>(null);
   const [form, setForm] = useState(emptyForm);
   const [saving, setSaving] = useState(false);
+  const [imagesBusy, setImagesBusy] = useState(false);
+
+  // Dialog rapide de gestion photo (accès 1 tap sur mobile)
+  const [galleryVehicle, setGalleryVehicle] = useState<Vehicle | null>(null);
+  const [galleryBusy, setGalleryBusy] = useState(false);
+
+  // Lightbox plein écran depuis la carte catalogue
+  const [lightboxVehicle, setLightboxVehicle] = useState<Vehicle | null>(null);
+
+  const formImageManagerRef = useRef<VehicleImageManagerHandle>(null);
+
+  useEffect(() => {
+    setVehicles(initialVehicles);
+  }, [initialVehicles]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return initialVehicles.filter((v) => {
+    return vehicles.filter((v) => {
       if (availabilityFilter !== "all" && v.availability !== availabilityFilter)
         return false;
       if (fuelFilter !== "all" && v.fuel_type !== fuelFilter) return false;
@@ -102,7 +139,17 @@ export function VehicleCatalog({
         (v.stock_reference ?? "").toLowerCase().includes(q)
       );
     });
-  }, [initialVehicles, search, availabilityFilter, fuelFilter]);
+  }, [vehicles, search, availabilityFilter, fuelFilter]);
+
+  const updateVehicleImagesLocal = (vehicleId: string, nextImages: VehicleImage[]) => {
+    setVehicles((prev) =>
+      prev.map((v) => (v.id === vehicleId ? { ...v, images: nextImages } : v))
+    );
+    setEditing((prev) => (prev && prev.id === vehicleId ? { ...prev, images: nextImages } : prev));
+    setGalleryVehicle((prev) =>
+      prev && prev.id === vehicleId ? { ...prev, images: nextImages } : prev
+    );
+  };
 
   const openCreate = () => {
     setEditing(null);
@@ -145,10 +192,26 @@ export function VehicleCatalog({
       const res = editing
         ? await updateVehicleAction(editing.id, payload)
         : await createVehicleAction(payload);
-      if (!res.success) {
+      if (!res.success || !res.data) {
         toast.error(res.error ?? "Impossible d'enregistrer le véhicule");
         return;
       }
+
+      const savedVehicle = res.data;
+      const pendingCount = formImageManagerRef.current?.getPendingCount() ?? 0;
+
+      if (pendingCount > 0 && formImageManagerRef.current) {
+        const uploadSummary = await formImageManagerRef.current.uploadPendingForVehicle(
+          savedVehicle.id
+        );
+        if (uploadSummary.failed > 0) {
+          // Garde le modal ouvert en mode édition pour permettre le retry sans perdre le véhicule
+          setEditing((prev) => prev ?? { ...savedVehicle, images: [] });
+          router.refresh();
+          return;
+        }
+      }
+
       toast.success(editing ? "Véhicule mis à jour" : "Véhicule ajouté au catalogue");
       setDialogOpen(false);
       router.refresh();
@@ -166,6 +229,36 @@ export function VehicleCatalog({
     toast.success("Véhicule archivé");
     router.refresh();
   };
+
+  const lightboxItems: LightboxImageItem[] = useMemo(() => {
+    if (!lightboxVehicle) return [];
+    const imgs = lightboxVehicle.images ?? [];
+    if (imgs.length > 0) {
+      return imgs.map((img) => ({
+        id: img.id,
+        url: img.signed_url || `/api/vehicle-images/${img.id}`,
+        alt: `${lightboxVehicle.brand} ${lightboxVehicle.model} – ${img.original_filename}`,
+        originalFilename: img.original_filename,
+        originalSize: img.original_size,
+        optimizedSize: img.optimized_size,
+        width: img.width,
+        height: img.height,
+        isPrimary: img.is_primary,
+        downloadHref: `/api/vehicle-images/${img.id}`,
+      }));
+    }
+    if (lightboxVehicle.image_url) {
+      return [
+        {
+          id: "legacy",
+          url: lightboxVehicle.image_url,
+          alt: `${lightboxVehicle.brand} ${lightboxVehicle.model}`,
+          isPrimary: true,
+        },
+      ];
+    }
+    return [];
+  }, [lightboxVehicle]);
 
   return (
     <div className="space-y-5">
@@ -186,8 +279,8 @@ export function VehicleCatalog({
         <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#1d4ed8]" />
         <p>
           Les fiches portant le badge <strong>Modèle exemple</strong> sont des modèles
-          configurables d&apos;initialisation. Les tarifs et disponibilités réelles doivent
-          être saisis ou importés depuis une source autorisée de votre concession.
+          configurables d&apos;initialisation. Les photos ajoutées depuis mobile ou ordinateur sont
+          automatiquement converties et optimisées en <strong>WebP</strong> avant stockage sécurisé.
         </p>
       </div>
 
@@ -251,93 +344,147 @@ export function VehicleCatalog({
         />
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {filtered.map((v) => (
-            <Card key={v.id} className="overflow-hidden transition-shadow hover:shadow-md flex flex-col">
-              <div className="relative h-44 bg-gradient-to-br from-[#0b192c] to-[#1e3a5f] flex items-center justify-center">
-                {v.image_url ? (
-                  <img
-                    src={v.image_url}
-                    alt={`${v.brand} ${v.model}`}
-                    className="h-full w-full object-cover"
-                  />
-                ) : (
-                  <CarFront className="h-14 w-14 text-white/30" />
-                )}
-                <span
-                  className={cn(
-                    "absolute right-3 top-3 rounded-full border px-2.5 py-0.5 text-[11px] font-medium bg-white/95",
-                    VEHICLE_AVAILABILITY_COLORS[v.availability]
+          {filtered.map((v) => {
+            const coverSrc = getPrimaryVehicleImageSrc(v);
+            const photoCount = v.images?.length ?? 0;
+
+            return (
+              <Card
+                key={v.id}
+                className="overflow-hidden transition-shadow hover:shadow-md flex flex-col"
+              >
+                <div className="relative h-44 bg-gradient-to-br from-[#0b192c] to-[#1e3a5f] flex items-center justify-center group">
+                  {coverSrc ? (
+                    <img
+                      src={coverSrc}
+                      alt={`${v.brand} ${v.model}`}
+                      loading="lazy"
+                      decoding="async"
+                      onClick={() => setLightboxVehicle(v)}
+                      className="h-full w-full cursor-pointer object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                    />
+                  ) : (
+                    <CarFront className="h-14 w-14 text-white/30" />
                   )}
-                >
-                  {VEHICLE_AVAILABILITY_LABELS[v.availability]}
-                </span>
-                {v.is_sample_data && (
-                  <Badge variant="warning" className="absolute left-3 top-3">
-                    Modèle exemple
-                  </Badge>
-                )}
-              </div>
-              <CardContent className="flex flex-1 flex-col p-4">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold uppercase tracking-wide text-[#1d4ed8]">
-                      {v.brand} · {v.model_year}
-                    </p>
-                    <h3 className="truncate text-base font-semibold text-[#0b192c]">
-                      {v.model}
-                    </h3>
-                    <p className="truncate text-xs text-slate-500">{v.version}</p>
-                  </div>
-                </div>
+                  <span
+                    className={cn(
+                      "absolute right-3 top-3 rounded-full border px-2.5 py-0.5 text-[11px] font-medium bg-white/95",
+                      VEHICLE_AVAILABILITY_COLORS[v.availability]
+                    )}
+                  >
+                    {VEHICLE_AVAILABILITY_LABELS[v.availability]}
+                  </span>
+                  {v.is_sample_data && (
+                    <Badge variant="warning" className="absolute left-3 top-3">
+                      Modèle exemple
+                    </Badge>
+                  )}
 
-                <div className="mt-3 grid grid-cols-3 gap-2 rounded-lg bg-slate-50 p-2.5 text-[11px] text-slate-600">
-                  <span className="flex items-center gap-1 truncate">
-                    <Fuel className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                    {FUEL_TYPE_LABELS[v.fuel_type]}
-                  </span>
-                  <span className="flex items-center gap-1 truncate">
-                    <Settings2 className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                    {TRANSMISSION_LABELS[v.transmission]}
-                  </span>
-                  <span className="flex items-center gap-1 truncate">
-                    <Gauge className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                    {v.horsepower ? `${v.horsepower} ch` : "—"}
-                  </span>
-                </div>
+                  {/* Badge compteur galerie */}
+                  {photoCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setLightboxVehicle(v)}
+                      className="absolute bottom-2.5 left-2.5 inline-flex items-center gap-1 rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-xs transition-colors hover:bg-black/80 cursor-pointer"
+                    >
+                      <Images className="h-3.5 w-3.5" />
+                      {photoCount} photo{photoCount > 1 ? "s" : ""}
+                    </button>
+                  )}
 
-                <div className="mt-auto flex items-center justify-between border-t border-slate-100 pt-3.5 mt-4">
-                  <div>
-                    <p className="text-[10px] uppercase tracking-wide text-slate-400">
-                      Tarif configuré
-                    </p>
-                    <p className="text-lg font-bold text-[#0b192c] tabular-nums">
-                      {v.selling_price > 0 ? formatMAD(v.selling_price) : "À configurer"}
-                    </p>
-                  </div>
+                  {/* Bouton rapide appareil photo mobile/desktop */}
                   {canManage && (
-                    <div className="flex gap-1">
-                      <Button variant="ghost" size="icon-sm" onClick={() => openEdit(v)}>
-                        <Pencil className="h-4 w-4 text-slate-600" />
-                      </Button>
-                      <Button variant="ghost" size="icon-sm" onClick={() => handleArchive(v.id)}>
-                        <Archive className="h-4 w-4 text-slate-500" />
-                      </Button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setGalleryVehicle(v)}
+                      title="Gérer ou prendre des photos"
+                      className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 rounded-full bg-white/95 px-2.5 py-1 text-[11px] font-medium text-[#0b192c] shadow-sm transition-colors hover:bg-white cursor-pointer"
+                    >
+                      <Camera className="h-3.5 w-3.5 text-[#1d4ed8]" />
+                      Photos
+                    </button>
                   )}
                 </div>
-              </CardContent>
-            </Card>
-          ))}
+                <CardContent className="flex flex-1 flex-col p-4">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold uppercase tracking-wide text-[#1d4ed8]">
+                        {v.brand} · {v.model_year}
+                      </p>
+                      <h3 className="truncate text-base font-semibold text-[#0b192c]">
+                        {v.model}
+                      </h3>
+                      <p className="truncate text-xs text-slate-500">{v.version}</p>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 grid grid-cols-3 gap-2 rounded-lg bg-slate-50 p-2.5 text-[11px] text-slate-600">
+                    <span className="flex items-center gap-1 truncate">
+                      <Fuel className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                      {FUEL_TYPE_LABELS[v.fuel_type]}
+                    </span>
+                    <span className="flex items-center gap-1 truncate">
+                      <Settings2 className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                      {TRANSMISSION_LABELS[v.transmission]}
+                    </span>
+                    <span className="flex items-center gap-1 truncate">
+                      <Gauge className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                      {v.horsepower ? `${v.horsepower} ch` : "—"}
+                    </span>
+                  </div>
+
+                  <div className="mt-auto flex items-center justify-between border-t border-slate-100 pt-3.5 mt-4">
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wide text-slate-400">
+                        Tarif configuré
+                      </p>
+                      <p className="text-lg font-bold text-[#0b192c] tabular-nums">
+                        {v.selling_price > 0 ? formatMAD(v.selling_price) : "À configurer"}
+                      </p>
+                    </div>
+                    {canManage && (
+                      <div className="flex gap-1">
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          title="Photos du véhicule"
+                          onClick={() => setGalleryVehicle(v)}
+                        >
+                          <Camera className="h-4 w-4 text-[#1d4ed8]" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          title="Modifier"
+                          onClick={() => openEdit(v)}
+                        >
+                          <Pencil className="h-4 w-4 text-slate-600" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          title="Archiver"
+                          onClick={() => handleArchive(v.id)}
+                        >
+                          <Archive className="h-4 w-4 text-slate-500" />
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                </CardContent>
+              </Card>
+            );
+          })}
         </div>
       )}
 
-      {/* Modal création/édition */}
+      {/* Modal création / édition complète avec galerie intégrée */}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-w-2xl">
+        <DialogContent className="max-w-3xl">
           <DialogHeader>
             <DialogTitle>{editing ? "Modifier le véhicule" : "Ajouter un véhicule"}</DialogTitle>
             <DialogDescription>
-              Renseignez les spécifications officielles et le tarif de vente en MAD.
+              Renseignez les spécifications officielles, le tarif en MAD et les photos optimisées WebP.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSave} className="grid gap-4 sm:grid-cols-2">
@@ -480,7 +627,7 @@ export function VehicleCatalog({
               />
             </div>
             <div className="space-y-1">
-              <Label>URL image (optionnel)</Label>
+              <Label>URL image externe (optionnel)</Label>
               <Input
                 type="url"
                 value={form.image_url}
@@ -488,17 +635,104 @@ export function VehicleCatalog({
                 placeholder="https://..."
               />
             </div>
+
+            {/* Gestionnaire intelligent mobile & optimisation WebP */}
+            <div className="sm:col-span-2 border-t border-slate-100 pt-4">
+              <VehicleImageManager
+                ref={formImageManagerRef}
+                dealershipId={dealershipId}
+                vehicleId={editing?.id ?? null}
+                vehicleLabel={
+                  editing
+                    ? `${editing.brand} ${editing.model}`
+                    : `${form.brand} ${form.model}`.trim() || "Nouveau véhicule"
+                }
+                initialImages={editing?.images ?? []}
+                canManage={canManage}
+                onImagesChange={(next) => {
+                  if (editing) updateVehicleImagesLocal(editing.id, next);
+                }}
+                onBusyChange={setImagesBusy}
+              />
+            </div>
+
             <DialogFooter className="sm:col-span-2">
               <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>
                 Annuler
               </Button>
-              <Button type="submit" variant="navy" disabled={saving}>
-                {saving ? "Enregistrement..." : editing ? "Mettre à jour" : "Ajouter"}
+              <Button type="submit" variant="navy" disabled={saving || imagesBusy}>
+                {saving
+                  ? "Enregistrement..."
+                  : imagesBusy
+                    ? "Traitement des photos..."
+                    : editing
+                      ? "Mettre à jour"
+                      : "Ajouter"}
               </Button>
             </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
+
+      {/* Dialog rapide mobile pour gérer les photos d'un véhicule */}
+      <Dialog
+        open={Boolean(galleryVehicle)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setGalleryVehicle(null);
+            router.refresh();
+          }
+        }}
+      >
+        <DialogContent className="max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>
+              Photos — {galleryVehicle?.brand} {galleryVehicle?.model}
+            </DialogTitle>
+            <DialogDescription>
+              {galleryVehicle?.version} · Prenez des photos directement ou sélectionnez depuis votre galerie.
+            </DialogDescription>
+          </DialogHeader>
+          {galleryVehicle && (
+            <VehicleImageManager
+              dealershipId={dealershipId}
+              vehicleId={galleryVehicle.id}
+              vehicleLabel={`${galleryVehicle.brand} ${galleryVehicle.model}`}
+              initialImages={galleryVehicle.images ?? []}
+              canManage={canManage}
+              onImagesChange={(next) => updateVehicleImagesLocal(galleryVehicle.id, next)}
+              onBusyChange={setGalleryBusy}
+            />
+          )}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={galleryBusy}
+              onClick={() => {
+                setGalleryVehicle(null);
+                router.refresh();
+              }}
+            >
+              Fermer
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Lightbox plein écran depuis la carte */}
+      <VehicleImageLightbox
+        images={lightboxItems}
+        open={Boolean(lightboxVehicle) && lightboxItems.length > 0}
+        onOpenChange={(open) => {
+          if (!open) setLightboxVehicle(null);
+        }}
+        title={
+          lightboxVehicle
+            ? `${lightboxVehicle.brand} ${lightboxVehicle.model} ${lightboxVehicle.version}`
+            : "Galerie véhicule"
+        }
+      />
     </div>
   );
 }
