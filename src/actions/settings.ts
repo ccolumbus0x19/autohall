@@ -4,7 +4,11 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { requireUserContext, writeAuditLog } from "@/lib/auth/context";
 import { Permissions } from "@/lib/domain/business-logic";
-import { dealershipSettingsSchema, salesTargetSchema } from "@/lib/validations/schemas";
+import {
+  changePasswordSchema,
+  dealershipSettingsSchema,
+  salesTargetSchema,
+} from "@/lib/validations/schemas";
 import type { ActionResult, UserRole } from "@/types/database";
 
 export async function updateDealershipSettingsAction(
@@ -302,5 +306,70 @@ export async function resetDealershipDataAction(
     return { success: true };
   } catch (err) {
     return { success: false, error: err instanceof Error ? err.message : "Erreur." };
+  }
+}
+
+export async function changePasswordAction(input: unknown): Promise<ActionResult> {
+  try {
+    const ctx = await requireUserContext();
+    const parsed = changePasswordSchema.safeParse(input);
+    if (!parsed.success) {
+      return {
+        success: false,
+        error:
+          parsed.error.issues[0]?.message ?? "Veuillez vérifier les champs saisis.",
+        fieldErrors: parsed.error.flatten().fieldErrors,
+      };
+    }
+
+    const supabase = await createClient();
+    const {
+      data: { user },
+      error: userError,
+    } = await supabase.auth.getUser();
+
+    if (userError || !user?.email) {
+      return { success: false, error: "Session invalide. Veuillez vous reconnecter." };
+    }
+
+    // Vérification du mot de passe actuel
+    const { error: verifyError } = await supabase.auth.signInWithPassword({
+      email: user.email,
+      password: parsed.data.currentPassword,
+    });
+
+    if (verifyError) {
+      return {
+        success: false,
+        error: "Le mot de passe actuel est incorrect.",
+        fieldErrors: { currentPassword: ["Le mot de passe actuel est incorrect."] },
+      };
+    }
+
+    const { error: updateError } = await supabase.auth.updateUser({
+      password: parsed.data.newPassword,
+    });
+
+    if (updateError) {
+      return {
+        success: false,
+        error: updateError.message,
+      };
+    }
+
+    await writeAuditLog({
+      dealershipId: ctx.dealership.id,
+      actorId: ctx.userId,
+      action: "user.password_changed",
+      entityType: "user",
+      entityId: ctx.userId,
+    });
+
+    return { success: true };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "Erreur lors du changement de mot de passe.",
+    };
   }
 }

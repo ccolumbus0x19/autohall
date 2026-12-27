@@ -37,6 +37,21 @@ export const registerSchema = z
     path: ["confirmPassword"],
   });
 
+export const changePasswordSchema = z
+  .object({
+    currentPassword: z.string().min(1, "Le mot de passe actuel est requis"),
+    newPassword: z.string().min(8, "Minimum 8 caractères"),
+    confirmPassword: z.string().min(8, "Confirmation requise"),
+  })
+  .refine((data) => data.newPassword === data.confirmPassword, {
+    message: "Les mots de passe ne correspondent pas",
+    path: ["confirmPassword"],
+  })
+  .refine((data) => data.newPassword !== data.currentPassword, {
+    message: "Le nouveau mot de passe doit être différent de l'actuel",
+    path: ["newPassword"],
+  });
+
 export const customerSchema = z.object({
   full_name: z.string().trim().min(2, "Le nom complet est requis").max(120),
   phone: phoneSchema,

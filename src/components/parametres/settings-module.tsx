@@ -2,9 +2,20 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { AlertTriangle, Building2, RotateCcw, Shield, Target, Users } from "lucide-react";
+import {
+  AlertTriangle,
+  Building2,
+  Eye,
+  EyeOff,
+  KeyRound,
+  RotateCcw,
+  Shield,
+  Target,
+  Users,
+} from "lucide-react";
 import { toast } from "sonner";
 import {
+  changePasswordAction,
   resetDealershipDataAction,
   updateDealershipSettingsAction,
   updateMemberRoleAction,
@@ -91,6 +102,14 @@ export function SettingsModule({
     target_revenue: "3500000",
   });
 
+  const [passwordForm, setPasswordForm] = useState({
+    currentPassword: "",
+    newPassword: "",
+    confirmPassword: "",
+  });
+  const [changingPassword, setChangingPassword] = useState(false);
+  const [showPasswords, setShowPasswords] = useState(false);
+
   const handleSaveDealership = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
@@ -148,6 +167,34 @@ export function SettingsModule({
     }
   };
 
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (passwordForm.newPassword.length < 8) {
+      toast.error("Le nouveau mot de passe doit contenir au moins 8 caractères.");
+      return;
+    }
+    if (passwordForm.newPassword !== passwordForm.confirmPassword) {
+      toast.error("Les nouveaux mots de passe ne correspondent pas.");
+      return;
+    }
+    setChangingPassword(true);
+    try {
+      const res = await changePasswordAction(passwordForm);
+      if (!res.success) {
+        toast.error(res.error ?? "Impossible de modifier le mot de passe.");
+        return;
+      }
+      toast.success("Mot de passe modifié avec succès");
+      setPasswordForm({
+        currentPassword: "",
+        newPassword: "",
+        confirmPassword: "",
+      });
+    } finally {
+      setChangingPassword(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <PageHeader
@@ -168,6 +215,10 @@ export function SettingsModule({
           <TabsTrigger value="targets">
             <Target className="h-3.5 w-3.5" />
             Objectifs mensuels
+          </TabsTrigger>
+          <TabsTrigger value="security">
+            <KeyRound className="h-3.5 w-3.5" />
+            Sécurité
           </TabsTrigger>
           {canManageTargets && (
             <TabsTrigger value="audit">
@@ -484,6 +535,94 @@ export function SettingsModule({
                 )}
               </TableBody>
             </Table>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="security">
+          <Card className="max-w-xl">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <KeyRound className="h-4 w-4 text-[#1d4ed8]" />
+                Modifier le mot de passe
+              </CardTitle>
+              <CardDescription>
+                Saisissez votre mot de passe actuel puis choisissez un nouveau mot de passe
+                d&apos;au moins 8 caractères.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <form onSubmit={handleChangePassword} className="space-y-4">
+                <div className="space-y-1">
+                  <Label htmlFor="current-password">Mot de passe actuel</Label>
+                  <div className="relative">
+                    <Input
+                      id="current-password"
+                      type={showPasswords ? "text" : "password"}
+                      autoComplete="current-password"
+                      required
+                      value={passwordForm.currentPassword}
+                      onChange={(e) =>
+                        setPasswordForm({ ...passwordForm, currentPassword: e.target.value })
+                      }
+                      className="pr-10"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPasswords((v) => !v)}
+                      className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      aria-label={
+                        showPasswords
+                          ? "Masquer les mots de passe"
+                          : "Afficher les mots de passe"
+                      }
+                    >
+                      {showPasswords ? (
+                        <EyeOff className="h-4 w-4" />
+                      ) : (
+                        <Eye className="h-4 w-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <Label htmlFor="new-password">Nouveau mot de passe</Label>
+                  <Input
+                    id="new-password"
+                    type={showPasswords ? "text" : "password"}
+                    autoComplete="new-password"
+                    required
+                    minLength={8}
+                    value={passwordForm.newPassword}
+                    onChange={(e) =>
+                      setPasswordForm({ ...passwordForm, newPassword: e.target.value })
+                    }
+                    placeholder="Minimum 8 caractères"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <Label htmlFor="confirm-password">Confirmer le nouveau mot de passe</Label>
+                  <Input
+                    id="confirm-password"
+                    type={showPasswords ? "text" : "password"}
+                    autoComplete="new-password"
+                    required
+                    minLength={8}
+                    value={passwordForm.confirmPassword}
+                    onChange={(e) =>
+                      setPasswordForm({ ...passwordForm, confirmPassword: e.target.value })
+                    }
+                  />
+                </div>
+
+                <div className="flex justify-end pt-1">
+                  <Button type="submit" variant="navy" disabled={changingPassword}>
+                    {changingPassword ? "Modification..." : "Mettre à jour le mot de passe"}
+                  </Button>
+                </div>
+              </form>
+            </CardContent>
           </Card>
         </TabsContent>
 
