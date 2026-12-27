@@ -2,13 +2,25 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Building2, Shield, Target, Users } from "lucide-react";
+import { AlertTriangle, Building2, RotateCcw, Shield, Target, Users } from "lucide-react";
 import { toast } from "sonner";
 import {
+  resetDealershipDataAction,
   updateDealershipSettingsAction,
   updateMemberRoleAction,
   upsertSalesTargetAction,
 } from "@/actions/settings";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import { ROLE_LABELS } from "@/lib/constants";
 import { formatDateTimeFR, formatMAD } from "@/lib/domain/formatters";
 import { PageHeader } from "@/components/layout/page-header";
@@ -59,6 +71,9 @@ export function SettingsModule({
   const canManageTargets = role === "admin" || role === "sales_manager";
 
   const [saving, setSaving] = useState(false);
+  const [resetDialogOpen, setResetDialogOpen] = useState(false);
+  const [resetConfirmation, setResetConfirmation] = useState("");
+  const [resetting, setResetting] = useState(false);
   const [form, setForm] = useState({
     name: dealership.name,
     city: dealership.city,
@@ -116,6 +131,23 @@ export function SettingsModule({
     }
   };
 
+  const handleResetAllData = async () => {
+    setResetting(true);
+    try {
+      const res = await resetDealershipDataAction(resetConfirmation);
+      if (!res.success) {
+        toast.error(res.error ?? "Erreur lors de la réinitialisation");
+        return;
+      }
+      toast.success("Toutes les données ont été réinitialisées");
+      setResetDialogOpen(false);
+      setResetConfirmation("");
+      router.refresh();
+    } finally {
+      setResetting(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <PageHeader
@@ -145,7 +177,7 @@ export function SettingsModule({
           )}
         </TabsList>
 
-        <TabsContent value="dealership">
+        <TabsContent value="dealership" className="space-y-4">
           <Card>
             <CardHeader>
               <CardTitle>Informations de la concession</CardTitle>
@@ -231,6 +263,82 @@ export function SettingsModule({
               </form>
             </CardContent>
           </Card>
+
+          {isAdmin && (
+            <Card className="border-red-200 bg-red-50/40">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-red-700">
+                  <AlertTriangle className="h-4 w-4" />
+                  Zone de danger — Réinitialisation des données
+                </CardTitle>
+                <CardDescription className="text-red-700/80">
+                  Supprime définitivement toutes les données métier de la concession (clients,
+                  prospects, véhicules, devis, commandes, paiements, rendez-vous, essais, relances,
+                  documents et objectifs) pour repartir de zéro. Les paramètres de la concession et
+                  les comptes de l&apos;équipe sont conservés.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="flex justify-end">
+                <AlertDialog
+                  open={resetDialogOpen}
+                  onOpenChange={(open) => {
+                    setResetDialogOpen(open);
+                    if (!open) setResetConfirmation("");
+                  }}
+                >
+                  <AlertDialogTrigger asChild>
+                    <Button type="button" variant="destructive">
+                      <RotateCcw className="h-4 w-4" />
+                      Réinitialiser toutes les données
+                    </Button>
+                  </AlertDialogTrigger>
+                  <AlertDialogContent>
+                    <AlertDialogHeader>
+                      <AlertDialogTitle className="flex items-center gap-2 text-red-700">
+                        <AlertTriangle className="h-4 w-4" />
+                        Confirmer la réinitialisation complète
+                      </AlertDialogTitle>
+                      <AlertDialogDescription>
+                        Cette action est irréversible. Toutes les données commerciales et fichiers
+                        associés de <strong>{dealership.name}</strong> seront supprimés.
+                      </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <div className="space-y-2 py-1">
+                      <Label htmlFor="reset-confirm-input" className="text-xs text-slate-700">
+                        Saisissez <span className="font-semibold text-red-700">RÉINITIALISER</span>{" "}
+                        pour confirmer :
+                      </Label>
+                      <Input
+                        id="reset-confirm-input"
+                        value={resetConfirmation}
+                        onChange={(e) => setResetConfirmation(e.target.value)}
+                        placeholder="RÉINITIALISER"
+                        autoComplete="off"
+                      />
+                    </div>
+                    <AlertDialogFooter>
+                      <AlertDialogCancel disabled={resetting}>Annuler</AlertDialogCancel>
+                      <AlertDialogAction
+                        disabled={
+                          resetting ||
+                          !["RÉINITIALISER", "REINITIALISER", "RESET"].includes(
+                            resetConfirmation.trim().toUpperCase()
+                          )
+                        }
+                        onClick={(e) => {
+                          e.preventDefault();
+                          void handleResetAllData();
+                        }}
+                        className="bg-red-600 text-white hover:bg-red-700"
+                      >
+                        {resetting ? "Réinitialisation..." : "Tout supprimer"}
+                      </AlertDialogAction>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
+              </CardContent>
+            </Card>
+          )}
         </TabsContent>
 
         <TabsContent value="team">

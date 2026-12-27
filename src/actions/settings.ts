@@ -169,3 +169,138 @@ export async function markNotificationReadAction(id: string): Promise<ActionResu
     return { success: false, error: err instanceof Error ? err.message : "Erreur." };
   }
 }
+
+const RESET_CONFIRMATION_WORDS = new Set(["RÉINITIALISER", "REINITIALISER", "RESET"]);
+
+export async function resetDealershipDataAction(
+  confirmationText: string
+): Promise<ActionResult> {
+  try {
+    const ctx = await requireUserContext();
+    if (!Permissions.canManageDealership(ctx.role)) {
+      return { success: false, error: "Réservé aux administrateurs." };
+    }
+
+    if (!RESET_CONFIRMATION_WORDS.has(confirmationText.trim().toUpperCase())) {
+      return {
+        success: false,
+        error: "Veuillez saisir RÉINITIALISER pour confirmer l'opération.",
+      };
+    }
+
+    const supabase = await createClient();
+    const dealershipId = ctx.dealership.id;
+
+    // 1. Nettoyage des fichiers Storage liés à la concession avant suppression des métadonnées
+    const [docsRes, imagesRes, vehiclesRes] = await Promise.all([
+      supabase
+        .from("customer_documents")
+        .select("storage_bucket, storage_path")
+        .eq("dealership_id", dealershipId),
+      supabase
+        .from("vehicle_images")
+        .select("storage_path")
+        .eq("dealership_id", dealershipId),
+      supabase
+        .from("vehicles")
+        .select("spec_sheet_path")
+        .eq("dealership_id", dealershipId)
+        .not("spec_sheet_path", "is", null),
+    ]);
+
+    const pathsByBucket = new Map<string, string[]>();
+    for (const doc of docsRes.data ?? []) {
+      if (!doc.storage_path) continue;
+      const bucket = doc.storage_bucket || "customer-documents";
+      const list = pathsByBucket.get(bucket) ?? [];
+      list.push(doc.storage_path);
+      pathsByBucket.set(bucket, list);
+    }
+
+    const vehicleImagePaths = (imagesRes.data ?? [])
+      .map((img) => img.storage_path)
+      .filter((p): p is string => Boolean(p));
+    if (vehicleImagePaths.length > 0) {
+      pathsByBucket.set("vehicle-images", vehicleImagePaths);
+    }
+
+    const specSheetPaths = (vehiclesRes.data ?? [])
+      .map((v) => v.spec_sheet_path)
+      .filter((p): p is string => Boolean(p));
+    if (specSheetPaths.length > 0) {
+      pathsByBucket.set("vehicle-spec-sheets", specSheetPaths);
+    }
+
+    for (const [bucket, paths] of pathsByBucket.entries()) {
+      for (let i = 0; i < paths.length; i += 100) {
+        const chunk = paths.slice(i, i + 100);
+        await supabase.storage.from(bucket).remove(chunk);
+      }
+    }
+
+    // 2. Suppression en ordre strict pour respecter les clés étrangères (ON DELETE RESTRICT)
+    const tablesInOrder = [
+      "payments",
+      "orders",
+      "quotation_items",
+      "quotations",
+      "test_drives",
+      "appointments",
+      "follow_ups",
+      "leads",
+      "customer_documents",
+      "customer_notes",
+      "customer_vehicle_interests",
+      "customers",
+      "vehicle_images",
+      "vehicles",
+      "sales_targets",
+      "notifications",
+      "audit_logs",
+    ] as const;
+
+    for (const table of tablesInOrder) {
+      const { error } = await supabase
+        .from(table)
+        .delete()
+        .eq("dealership_id", dealershipId);
+      if (error) {
+        return {
+          success: false,
+          error: `Erreur lors de la suppression (${table}) : ${error.message}`,
+        };
+      }
+    }
+
+    await writeAuditLog({
+      dealershipId,
+      actorId: ctx.userId,
+      action: "dealership.data_reset",
+      entityType: "dealership",
+      entityId: dealershipId,
+      newValues: { reset_at: new Date().toISOString() },
+    });
+
+    const pathsToRevalidate = [
+      "/dashboard",
+      "/clients",
+      "/prospects",
+      "/vehicules",
+      "/devis",
+      "/commandes",
+      "/rendez-vous",
+      "/relances",
+      "/documents",
+      "/rapports",
+      "/parametres",
+    ];
+    for (const path of pathsToRevalidate) {
+      revalidatePath(path);
+    }
+    revalidatePath("/", "layout");
+
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : "Erreur." };
+  }
+}
