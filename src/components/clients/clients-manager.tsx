@@ -556,22 +556,22 @@ export function ClientsManager({
             </div>
 
             <div className="space-y-1">
-              <Label>Ville *</Label>
-              <Select
+              <Label htmlFor="customer-city">Ville *</Label>
+              <Input
+                id="customer-city"
+                list="moroccan-cities-list"
+                required
+                minLength={2}
+                maxLength={80}
                 value={form.city}
-                onValueChange={(v) => setForm({ ...form, city: v })}
-              >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {MOROCCAN_CITIES.map((city) => (
-                    <SelectItem key={city} value={city}>
-                      {city}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                onChange={(e) => setForm({ ...form, city: e.target.value })}
+                placeholder="Ex : Casablanca, Settat, Khouribga..."
+              />
+              <datalist id="moroccan-cities-list">
+                {MOROCCAN_CITIES.map((city) => (
+                  <option key={city} value={city} />
+                ))}
+              </datalist>
             </div>
 
             <div className="space-y-1">
