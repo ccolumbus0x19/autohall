@@ -67,10 +67,74 @@ export class ImageOptimizationError extends Error {
   }
 }
 
+const WASM_ENCODER_URL = "/wasm/webp_enc.wasm";
+let nativeWebPEncodeSupportPromise: Promise<boolean> | null = null;
+let wasmEncoderModulePromise: Promise<
+  import("@jsquash/webp/codec/enc/webp_enc.js").WebPEncoderModule
+> | null = null;
+
 async function blobStartsWithWebP(blob: Blob): Promise<boolean> {
   if (blob.size < 12) return false;
   const header = await blob.slice(0, 16).arrayBuffer();
   return isValidWebPBytes(new Uint8Array(header));
+}
+
+/**
+ * Teste une seule fois si le navigateur sait réellement encoder en WebP via Canvas.
+ * Sur iOS Safari et Chrome/Firefox iOS (tous basés sur WebKit), canvas.toBlob("image/webp")
+ * retourne silencieusement du PNG : ce test le détecte immédiatement.
+ */
+function supportsNativeWebPEncoding(): Promise<boolean> {
+  if (nativeWebPEncodeSupportPromise) return nativeWebPEncodeSupportPromise;
+  nativeWebPEncodeSupportPromise = (async () => {
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = 2;
+      canvas.height = 2;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return false;
+      ctx.fillStyle = "#1d4ed8";
+      ctx.fillRect(0, 0, 2, 2);
+      const blob = await canvasToWebPBlob(canvas, 0.8);
+      canvas.width = 0;
+      canvas.height = 0;
+      if (!blob) return false;
+      return await blobStartsWithWebP(blob);
+    } catch {
+      return false;
+    }
+  })();
+  return nativeWebPEncodeSupportPromise;
+}
+
+/**
+ * Charge l'encodeur libwebp WebAssembly (public/wasm/webp_enc.wasm) une seule fois.
+ * N'est téléchargé QUE sur les navigateurs sans encodage WebP natif (ex : iOS Safari, Chrome iOS).
+ */
+function loadWasmWebPEncoder() {
+  if (wasmEncoderModulePromise) return wasmEncoderModulePromise;
+  wasmEncoderModulePromise = (async () => {
+    const [response, factoryMod] = await Promise.all([
+      fetch(WASM_ENCODER_URL, { cache: "force-cache" }),
+      import("@jsquash/webp/codec/enc/webp_enc.js"),
+    ]);
+
+    if (!response.ok) {
+      throw new Error(`Impossible de charger le module WebP (${response.status}).`);
+    }
+
+    const wasmBytes = await response.arrayBuffer();
+    const createEncoder = factoryMod.default;
+    return await createEncoder({
+      noInitialRun: true,
+      wasmBinary: new Uint8Array(wasmBytes),
+      locateFile: () => WASM_ENCODER_URL,
+    });
+  })().catch((err) => {
+    wasmEncoderModulePromise = null;
+    throw err;
+  });
+  return wasmEncoderModulePromise;
 }
 
 async function decodeToImageSource(blob: Blob): Promise<{
@@ -131,11 +195,80 @@ function canvasToWebPBlob(canvas: HTMLCanvasElement, quality: number): Promise<B
   });
 }
 
+function drawResizedToImageData(
+  source: ImageBitmap | HTMLImageElement,
+  targetWidth: number,
+  targetHeight: number
+): ImageData {
+  const canvas = document.createElement("canvas");
+  canvas.width = targetWidth;
+  canvas.height = targetHeight;
+
+  const ctx = canvas.getContext("2d", { alpha: true });
+  if (!ctx) {
+    canvas.width = 0;
+    canvas.height = 0;
+    throw new ImageOptimizationError(
+      "Le navigateur ne permet pas la préparation Canvas de cette image.",
+      "DECODE_FAILED"
+    );
+  }
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(source, 0, 0, targetWidth, targetHeight);
+  const imageData = ctx.getImageData(0, 0, targetWidth, targetHeight);
+
+  // Libère immédiatement la mémoire GPU/RAM (crucial sur iOS Safari)
+  canvas.width = 0;
+  canvas.height = 0;
+
+  return imageData;
+}
+
+function encodeImageDataWithWasm(
+  encoder: import("@jsquash/webp/codec/enc/webp_enc.js").WebPEncoderModule,
+  imageData: ImageData,
+  qualityFloat: number
+): Blob | null {
+  const raw = encoder.encode(imageData.data, imageData.width, imageData.height, {
+    quality: Math.max(10, Math.min(100, Math.round(qualityFloat * 100))),
+    method: 4,
+    sns_strength: 50,
+    filter_strength: 60,
+    filter_sharpness: 0,
+    filter_type: 1,
+    partitions: 0,
+    segments: 4,
+    pass: 1,
+    alpha_compression: 1,
+    alpha_filtering: 1,
+    alpha_quality: 90,
+    lossless: 0,
+    exact: 0,
+    image_hint: 0,
+    thread_level: 0,
+    low_memory: 1,
+    near_lossless: 100,
+    use_delta_palette: 0,
+    use_sharp_yuv: 0,
+  });
+
+  if (!raw || raw.byteLength < 12) return null;
+
+  // Copie dans un ArrayBuffer indépendant (le heap Emscripten peut être réalloué)
+  const copy = new Uint8Array(raw.byteLength);
+  copy.set(raw);
+
+  if (!isValidWebPBytes(copy)) return null;
+  return new Blob([copy.buffer], { type: "image/webp" });
+}
+
 /**
- * Fallback Canvas robuste : redimensionne en préservant le ratio d'aspect,
- * convertit en vrai WebP et ajuste la qualité/taille pour atteindre la cible (300-500 Ko, max 1 Mo).
+ * Encodeur WebP WebAssembly (libwebp) — produit de VRAIS fichiers RIFF....WEBP
+ * sur iOS Safari, Chrome iOS, Firefox iOS et tout navigateur dépourvu d'encodage WebP natif.
  */
-async function encodeViaCanvasWebP(
+async function encodeViaWasmWebP(
   inputBlob: Blob,
   opts: {
     maxWidth: number;
@@ -146,6 +279,105 @@ async function encodeViaCanvasWebP(
     onProgress?: (pct: number) => void;
   }
 ): Promise<{ blob: Blob; width: number; height: number }> {
+  opts.onProgress?.(38);
+
+  const [decoded, encoder] = await Promise.all([
+    decodeToImageSource(inputBlob).catch(() => {
+      throw new ImageOptimizationError(
+        "Impossible de décoder cette image. Le fichier est peut-être corrompu ou non supporté.",
+        "DECODE_FAILED"
+      );
+    }),
+    loadWasmWebPEncoder().catch((err) => {
+      console.error("[image-optimizer] Échec chargement WASM WebP:", err);
+      throw new ImageOptimizationError(
+        "Impossible d'initialiser l'encodeur WebP sur votre appareil. Vérifiez votre connexion et réessayez.",
+        "WEBP_NOT_SUPPORTED"
+      );
+    }),
+  ]);
+
+  try {
+    const dimensionCapSteps = [
+      Math.max(opts.maxWidth, opts.maxHeight),
+      1600,
+      1280,
+      1024,
+    ];
+    const qualitySteps = [
+      opts.initialQuality,
+      Math.max(0.58, opts.initialQuality - 0.1),
+      Math.max(0.48, opts.initialQuality - 0.2),
+      0.46,
+    ];
+
+    let bestBlob: Blob | null = null;
+    let bestWidth = decoded.width;
+    let bestHeight = decoded.height;
+    let bestSize = 0;
+
+    for (let dIdx = 0; dIdx < dimensionCapSteps.length; dIdx++) {
+      const dimCap = dimensionCapSteps[dIdx];
+      const maxW = Math.min(opts.maxWidth, dimCap);
+      const maxH = Math.min(opts.maxHeight, dimCap);
+      const target = computeTargetDimensions(decoded.width, decoded.height, maxW, maxH);
+
+      const imageData = drawResizedToImageData(decoded.source, target.width, target.height);
+
+      // Sur la première dimension on vise 300-500 Ko en ajustant la qualité
+      const qualities = dIdx === 0 ? qualitySteps : [0.68, 0.56, 0.45];
+
+      for (let qIdx = 0; qIdx < qualities.length; qIdx++) {
+        // Laisse le navigateur peindre la barre de progression entre chaque passe WASM
+        await new Promise((r) => setTimeout(r, 0));
+
+        const candidate = encodeImageDataWithWasm(encoder, imageData, qualities[qIdx]);
+        if (!candidate) continue;
+
+        if (!bestBlob || candidate.size < bestSize) {
+          bestBlob = candidate;
+          bestSize = candidate.size;
+          bestWidth = target.width;
+          bestHeight = target.height;
+        }
+
+        const pct = Math.min(92, 46 + dIdx * 14 + qIdx * 6);
+        opts.onProgress?.(pct);
+
+        if (candidate.size <= opts.targetMaxBytes) {
+          return { blob: candidate, width: target.width, height: target.height };
+        }
+      }
+
+      if (bestBlob && bestSize <= opts.maxBytes) {
+        return { blob: bestBlob, width: bestWidth, height: bestHeight };
+      }
+    }
+
+    throw new ImageOptimizationError(
+      `L'image reste trop volumineuse après compression (${formatBytesCompact(bestSize)} > ${formatBytesCompact(opts.maxBytes)}).`,
+      "STILL_TOO_LARGE"
+    );
+  } finally {
+    decoded.cleanup();
+  }
+}
+
+/**
+ * Fallback Canvas natif : rapide sur Android Chrome / Desktop Chrome / Firefox.
+ * Retourne null si le navigateur ne sait pas produire un vrai fichier WebP (pour basculer vers WASM).
+ */
+async function tryEncodeViaNativeCanvasWebP(
+  inputBlob: Blob,
+  opts: {
+    maxWidth: number;
+    maxHeight: number;
+    initialQuality: number;
+    targetMaxBytes: number;
+    maxBytes: number;
+    onProgress?: (pct: number) => void;
+  }
+): Promise<{ blob: Blob; width: number; height: number } | null> {
   const decoded = await decodeToImageSource(inputBlob).catch(() => {
     throw new ImageOptimizationError(
       "Impossible de décoder cette image. Le fichier est peut-être corrompu ou non supporté.",
@@ -186,40 +418,21 @@ async function encodeViaCanvasWebP(
       if (!ctx) {
         canvas.width = 0;
         canvas.height = 0;
-        throw new ImageOptimizationError(
-          "Le navigateur ne permet pas la conversion Canvas en WebP.",
-          "WEBP_NOT_SUPPORTED"
-        );
+        return null;
       }
 
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
       ctx.drawImage(decoded.source, 0, 0, target.width, target.height);
 
-      // Sur la première passe de dimension, on essaie plusieurs qualités pour atteindre 300-500 Ko
       const qualities = dIdx === 0 ? qualitySteps : [0.68, 0.56, 0.45];
 
       for (let qIdx = 0; qIdx < qualities.length; qIdx++) {
-        const quality = qualities[qIdx];
-        const candidate = await canvasToWebPBlob(canvas, quality);
-
-        if (!candidate || candidate.size === 0) {
+        const candidate = await canvasToWebPBlob(canvas, qualities[qIdx]);
+        if (!candidate || candidate.size === 0 || !(await blobStartsWithWebP(candidate))) {
           canvas.width = 0;
           canvas.height = 0;
-          throw new ImageOptimizationError(
-            "Votre navigateur ne prend pas en charge l'encodage WebP. Utilisez une version récente de Safari, Chrome ou Edge.",
-            "WEBP_NOT_SUPPORTED"
-          );
-        }
-
-        const isGenuineWebP = await blobStartsWithWebP(candidate);
-        if (!isGenuineWebP) {
-          canvas.width = 0;
-          canvas.height = 0;
-          throw new ImageOptimizationError(
-            "Votre navigateur n'a pas produit un fichier WebP valide (repli PNG/JPEG détecté). Veuillez mettre à jour votre navigateur.",
-            "WEBP_NOT_SUPPORTED"
-          );
+          return null; // Bascule proprement vers WASM
         }
 
         bestBlob = candidate;
@@ -236,7 +449,6 @@ async function encodeViaCanvasWebP(
         }
       }
 
-      // Libère la mémoire GPU/RAM immédiatement (crucial sur iOS Safari)
       canvas.width = 0;
       canvas.height = 0;
 
@@ -249,10 +461,7 @@ async function encodeViaCanvasWebP(
       return { blob: bestBlob, width: bestWidth, height: bestHeight };
     }
 
-    throw new ImageOptimizationError(
-      `L'image reste trop volumineuse après compression (${formatBytesCompact(bestBlob?.size ?? 0)} > ${formatBytesCompact(opts.maxBytes)}).`,
-      "STILL_TOO_LARGE"
-    );
+    return null;
   } finally {
     decoded.cleanup();
   }
@@ -263,7 +472,6 @@ async function encodeViaCanvasWebP(
  * Essaie d'abord le décodage natif (iOS Safari 17+ très rapide), sinon utilise heic2any.
  */
 async function convertHeicIfNeeded(file: File): Promise<{ blob: Blob; converted: boolean }> {
-  // Fast path : certains navigateurs (Safari 17+) décodent HEIC nativement
   if (typeof createImageBitmap === "function") {
     try {
       const testBitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
@@ -299,10 +507,12 @@ async function convertHeicIfNeeded(file: File): Promise<{ blob: Blob; converted:
 /**
  * Pipeline complet d'optimisation d'une image véhicule côté client AVANT upload :
  * 1. Détection réelle par magic bytes (JPEG, PNG, HEIC, HEIF, WebP, AVIF, GIF, BMP, TIFF).
- * 2. Conversion HEIC/HEIF si nécessaire (heic2any en import dynamique).
- * 3. Redimensionnement <= 1920x1920 px en préservant le ratio.
- * 4. Compression WebP (qualité initiale 0.80, cible 300-500 Ko, max strict 1 Mo).
- * 5. Vérification stricte de la signature binaire WebP en sortie.
+ * 2. Conversion HEIC/HEIF si nécessaire (natif Safari ou heic2any).
+ * 3. Redimensionnement <= 1920x1920 px en préservant le ratio et l'orientation EXIF.
+ * 4. Compression en VRAI WebP (qualité initiale 0.80, cible 300-500 Ko, max strict 1 Mo) :
+ *    - Voie rapide native : browser-image-compression -> Canvas natif (Android Chrome / Desktop).
+ *    - Voie universelle WASM : libwebp WebAssembly (@jsquash/webp) pour iOS Safari, Chrome iOS, etc.
+ * 5. Vérification stricte de la signature binaire RIFF....WEBP en sortie.
  */
 export async function optimizeVehicleImage(
   inputFile: File,
@@ -351,52 +561,73 @@ export async function optimizeVehicleImage(
     convertedFromHeic = heicRes.converted;
   }
 
-  report?.("compressing", 32);
+  report?.("compressing", 30);
 
   let finalBlob: Blob | null = null;
   let finalWidth = 0;
   let finalHeight = 0;
   let usedFallback = false;
 
-  // Stratégie principale : browser-image-compression (exécuté en Web Worker sans bloquer l'UI)
-  try {
-    const imageCompressionModule = await import("browser-image-compression");
-    const imageCompression = imageCompressionModule.default ?? imageCompressionModule;
+  const hasNativeWebP = await supportsNativeWebPEncoding();
 
-    const workingFile =
-      workingBlob instanceof File
-        ? workingBlob
-        : new File([workingBlob], toWebPFilename(inputFile.name).replace(/\.webp$/, ".jpg"), {
-            type: workingBlob.type || "image/jpeg",
-          });
+  // Stratégie 1 (navigateurs avec encodage WebP natif : Android Chrome, Desktop Chrome/Edge/Firefox)
+  if (hasNativeWebP) {
+    try {
+      const imageCompressionModule = await import("browser-image-compression");
+      const imageCompression = imageCompressionModule.default ?? imageCompressionModule;
 
-    const compressed = await imageCompression(workingFile, {
-      maxWidthOrHeight: Math.max(maxWidth, maxHeight),
-      maxSizeMB: Math.min(targetMaxBytes, maxBytes) / (1024 * 1024),
-      initialQuality: quality,
-      fileType: "image/webp",
-      useWebWorker: true,
-      preserveExif: false,
-      onProgress: (pct) => {
-        report?.("compressing", 32 + Math.round(pct * 0.55));
-      },
-    });
+      const workingFile =
+        workingBlob instanceof File
+          ? workingBlob
+          : new File([workingBlob], toWebPFilename(inputFile.name).replace(/\.webp$/, ".jpg"), {
+              type: workingBlob.type || "image/jpeg",
+            });
 
-    const isGenuine = await blobStartsWithWebP(compressed);
-    if (isGenuine && compressed.size <= maxBytes) {
-      finalBlob = compressed;
-    } else {
+      const compressed = await imageCompression(workingFile, {
+        maxWidthOrHeight: Math.max(maxWidth, maxHeight),
+        maxSizeMB: Math.min(targetMaxBytes, maxBytes) / (1024 * 1024),
+        initialQuality: quality,
+        fileType: "image/webp",
+        useWebWorker: true,
+        preserveExif: false,
+        onProgress: (pct) => {
+          report?.("compressing", 32 + Math.round(pct * 0.55));
+        },
+      });
+
+      if ((await blobStartsWithWebP(compressed)) && compressed.size <= maxBytes) {
+        finalBlob = compressed;
+      } else {
+        usedFallback = true;
+      }
+    } catch (err) {
+      console.warn("[image-optimizer] Bascule vers encodeur Canvas/WASM WebP:", err);
       usedFallback = true;
     }
-  } catch (err) {
-    console.warn("[image-optimizer] Bascule vers encodeur Canvas WebP:", err);
-    usedFallback = true;
+
+    // Repli 2a : Canvas WebP natif (utile si le Web Worker est bloqué ou dépasse 1 Mo)
+    if (!finalBlob) {
+      const nativeCanvasRes = await tryEncodeViaNativeCanvasWebP(workingBlob, {
+        maxWidth,
+        maxHeight,
+        initialQuality: quality,
+        targetMaxBytes,
+        maxBytes,
+        onProgress: (pct) => report?.("compressing", pct),
+      });
+      if (nativeCanvasRes) {
+        finalBlob = nativeCanvasRes.blob;
+        finalWidth = nativeCanvasRes.width;
+        finalHeight = nativeCanvasRes.height;
+        usedFallback = true;
+      }
+    }
   }
 
-  // Fallback Canvas WebP si browser-image-compression échoue, dépasse 1 Mo ou n'a pas produit un vrai WebP
+  // Stratégie universelle (iOS Safari, Chrome iOS, Firefox iOS, ou si le repli natif a échoué) :
+  // encodage libwebp WebAssembly 100% côté client, produit un vrai RIFF....WEBP.
   if (!finalBlob) {
-    const sourceForCanvas = workingBlob;
-    const canvasRes = await encodeViaCanvasWebP(sourceForCanvas, {
+    const wasmRes = await encodeViaWasmWebP(workingBlob, {
       maxWidth,
       maxHeight,
       initialQuality: quality,
@@ -404,9 +635,9 @@ export async function optimizeVehicleImage(
       maxBytes,
       onProgress: (pct) => report?.("compressing", pct),
     });
-    finalBlob = canvasRes.blob;
-    finalWidth = canvasRes.width;
-    finalHeight = canvasRes.height;
+    finalBlob = wasmRes.blob;
+    finalWidth = wasmRes.width;
+    finalHeight = wasmRes.height;
     usedFallback = true;
   }
 
@@ -428,7 +659,7 @@ export async function optimizeVehicleImage(
     );
   }
 
-  // Lecture des dimensions finales si non fournies par le fallback Canvas
+  // Lecture des dimensions finales si non fournies
   if (finalWidth === 0 || finalHeight === 0) {
     try {
       const info = await decodeToImageSource(finalBlob);
@@ -440,7 +671,7 @@ export async function optimizeVehicleImage(
     }
   }
 
-  // Toujours s'assurer que le File final a l'extension .webp et le type image/webp
+  // Toujours garantir l'extension .webp et le type MIME image/webp
   const webpFile = new File([finalBlob], toWebPFilename(inputFile.name), {
     type: "image/webp",
     lastModified: Date.now(),
