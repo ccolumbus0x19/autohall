@@ -337,3 +337,25 @@ export const vehicleImageReorderSchema = z.object({
     .min(1, "Liste d'images requise")
     .max(VEHICLE_IMAGE_MAX_COUNT),
 });
+
+export const VEHICLE_SPEC_SHEET_MAX_BYTES = 15 * 1024 * 1024; // 15 Mo max
+
+export const vehicleSpecSheetRegisterSchema = z.object({
+  vehicle_id: z.string().uuid("Identifiant véhicule invalide"),
+  storage_path: z
+    .string()
+    .trim()
+    .regex(
+      /^vehicles\/[0-9a-fA-F-]{36}\/[0-9a-fA-F-]{36}\/spec_[a-zA-Z0-9._-]+\.pdf$/,
+      "Chemin Storage PDF invalide"
+    ),
+  original_filename: z.string().trim().min(1, "Nom de fichier requis").max(255),
+  file_size: z
+    .number()
+    .int()
+    .positive("Taille de fichier invalide")
+    .max(
+      VEHICLE_SPEC_SHEET_MAX_BYTES,
+      "La fiche technique dépasse la taille maximale autorisée de 15 Mo."
+    ),
+});

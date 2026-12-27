@@ -6,6 +6,7 @@ import {
   Archive,
   Camera,
   CarFront,
+  FileText,
   Fuel,
   Gauge,
   Images,
@@ -58,6 +59,11 @@ import {
   VehicleImageLightbox,
   type LightboxImageItem,
 } from "@/components/vehicules/vehicle-image-lightbox";
+import {
+  VehicleSpecSheetUploader,
+  type VehicleSpecSheetUploaderHandle,
+} from "@/components/vehicules/vehicle-spec-sheet-uploader";
+import type { VehicleSpecSheetMeta } from "@/actions/vehicle-spec-sheet";
 import type {
   FuelType,
   TransmissionType,
@@ -111,6 +117,7 @@ export function VehicleCatalog({
   const [form, setForm] = useState(emptyForm);
   const [saving, setSaving] = useState(false);
   const [imagesBusy, setImagesBusy] = useState(false);
+  const [specBusy, setSpecBusy] = useState(false);
 
   // Dialog rapide de gestion photo (accès 1 tap sur mobile)
   const [galleryVehicle, setGalleryVehicle] = useState<Vehicle | null>(null);
@@ -120,6 +127,7 @@ export function VehicleCatalog({
   const [lightboxVehicle, setLightboxVehicle] = useState<Vehicle | null>(null);
 
   const formImageManagerRef = useRef<VehicleImageManagerHandle>(null);
+  const formSpecSheetRef = useRef<VehicleSpecSheetUploaderHandle>(null);
 
   useEffect(() => {
     setVehicles(initialVehicles);
@@ -149,6 +157,17 @@ export function VehicleCatalog({
     setGalleryVehicle((prev) =>
       prev && prev.id === vehicleId ? { ...prev, images: nextImages } : prev
     );
+  };
+
+  const updateVehicleSpecLocal = (vehicleId: string, meta: VehicleSpecSheetMeta | null) => {
+    const patch = meta ?? {
+      spec_sheet_path: null,
+      spec_sheet_filename: null,
+      spec_sheet_size: null,
+      spec_sheet_updated_at: null,
+    };
+    setVehicles((prev) => prev.map((v) => (v.id === vehicleId ? { ...v, ...patch } : v)));
+    setEditing((prev) => (prev && prev.id === vehicleId ? { ...prev, ...patch } : prev));
   };
 
   const openCreate = () => {
@@ -199,17 +218,29 @@ export function VehicleCatalog({
 
       const savedVehicle = res.data;
       const pendingCount = formImageManagerRef.current?.getPendingCount() ?? 0;
+      const hasPendingSpec = formSpecSheetRef.current?.hasPending() ?? false;
+      let hasMediaError = false;
 
       if (pendingCount > 0 && formImageManagerRef.current) {
         const uploadSummary = await formImageManagerRef.current.uploadPendingForVehicle(
           savedVehicle.id
         );
         if (uploadSummary.failed > 0) {
-          // Garde le modal ouvert en mode édition pour permettre le retry sans perdre le véhicule
-          setEditing((prev) => prev ?? { ...savedVehicle, images: [] });
-          router.refresh();
-          return;
+          hasMediaError = true;
         }
+      }
+
+      if (hasPendingSpec && formSpecSheetRef.current) {
+        const okSpec = await formSpecSheetRef.current.uploadPendingForVehicle(savedVehicle.id);
+        if (!okSpec) {
+          hasMediaError = true;
+        }
+      }
+
+      if (hasMediaError) {
+        setEditing((prev) => prev ?? { ...savedVehicle, images: [] });
+        router.refresh();
+        return;
       }
 
       toast.success(editing ? "Véhicule mis à jour" : "Véhicule ajouté au catalogue");
@@ -442,34 +473,56 @@ export function VehicleCatalog({
                         {v.selling_price > 0 ? formatMAD(v.selling_price) : "À configurer"}
                       </p>
                     </div>
-                    {canManage && (
-                      <div className="flex gap-1">
+                    <div className="flex items-center gap-1">
+                      {v.spec_sheet_path && (
                         <Button
+                          asChild
                           variant="ghost"
                           size="icon-sm"
-                          title="Photos du véhicule"
-                          onClick={() => setGalleryVehicle(v)}
+                          title={v.spec_sheet_filename || "Ouvrir la fiche technique client"}
                         >
-                          <Camera className="h-4 w-4 text-[#1d4ed8]" />
+                          <a
+                            href={
+                              v.spec_sheet_share_token
+                                ? `/fiche-technique/${v.spec_sheet_share_token}`
+                                : `/api/vehicles/${v.id}/spec-sheet`
+                            }
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            <FileText className="h-4 w-4 text-red-600" />
+                          </a>
                         </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          title="Modifier"
-                          onClick={() => openEdit(v)}
-                        >
-                          <Pencil className="h-4 w-4 text-slate-600" />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          title="Archiver"
-                          onClick={() => handleArchive(v.id)}
-                        >
-                          <Archive className="h-4 w-4 text-slate-500" />
-                        </Button>
-                      </div>
-                    )}
+                      )}
+                      {canManage && (
+                        <>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            title="Photos du véhicule"
+                            onClick={() => setGalleryVehicle(v)}
+                          >
+                            <Camera className="h-4 w-4 text-[#1d4ed8]" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            title="Modifier"
+                            onClick={() => openEdit(v)}
+                          >
+                            <Pencil className="h-4 w-4 text-slate-600" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            title="Archiver"
+                            onClick={() => handleArchive(v.id)}
+                          >
+                            <Archive className="h-4 w-4 text-slate-500" />
+                          </Button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 </CardContent>
               </Card>
@@ -656,15 +709,35 @@ export function VehicleCatalog({
               />
             </div>
 
+            {/* Fiche technique PDF */}
+            <div className="sm:col-span-2 border-t border-slate-100 pt-4">
+              <VehicleSpecSheetUploader
+                ref={formSpecSheetRef}
+                dealershipId={dealershipId}
+                vehicleId={editing?.id ?? null}
+                vehicleLabel={
+                  editing
+                    ? `${editing.brand} ${editing.model} ${editing.version}`
+                    : `${form.brand} ${form.model}`.trim() || undefined
+                }
+                initialMeta={editing}
+                canManage={canManage}
+                onChange={(meta) => {
+                  if (editing) updateVehicleSpecLocal(editing.id, meta);
+                }}
+                onBusyChange={setSpecBusy}
+              />
+            </div>
+
             <DialogFooter className="sm:col-span-2">
               <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>
                 Annuler
               </Button>
-              <Button type="submit" variant="navy" disabled={saving || imagesBusy}>
+              <Button type="submit" variant="navy" disabled={saving || imagesBusy || specBusy}>
                 {saving
                   ? "Enregistrement..."
-                  : imagesBusy
-                    ? "Traitement des photos..."
+                  : imagesBusy || specBusy
+                    ? "Traitement des fichiers..."
                     : editing
                       ? "Mettre à jour"
                       : "Ajouter"}

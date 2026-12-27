@@ -194,6 +194,11 @@ export interface Vehicle {
   interior_color: string | null;
   selling_price: number;
   image_url: string | null;
+  spec_sheet_path?: string | null;
+  spec_sheet_filename?: string | null;
+  spec_sheet_size?: number | null;
+  spec_sheet_updated_at?: string | null;
+  spec_sheet_share_token?: string | null;
   specs: Record<string, string | number | boolean | null>;
   availability: VehicleAvailability;
   stock_reference: string | null;
